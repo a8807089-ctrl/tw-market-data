@@ -1,0 +1,32 @@
+name: fetch
+on:
+  schedule:
+    # UTC. Taiwan time 15:47, 18:17, 21:37 and 23:07 on trading days.
+    - cron: "47 7 * * 1-6"
+    - cron: "17 10 * * 1-6"
+    - cron: "37 13 * * 1-6"
+    - cron: "7 15 * * 1-6"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [fetch.py, .github/workflows/fetch.yml]
+permissions:
+  contents: write
+concurrency: fetch
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - id: get
+        run: python3 fetch.py
+        continue-on-error: true
+      - name: Save new files
+        run: |
+          git add -A data
+          git diff --cached --quiet && exit 0
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "Update data"
+          git push
+      - if: steps.get.outcome == 'failure'
+        run: exit 1
