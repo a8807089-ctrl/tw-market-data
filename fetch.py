@@ -8,6 +8,7 @@ data/per-YYYY-MM-DD.csv     TPEx P/E, yield and P/B, by stock
 data/alert-YYYY-MM-DD.csv   TPEx attention stocks (last 7 days) and disposal periods running on the day
 data/revenue-YYYY-MM.csv    monthly revenue growth of all listed and OTC companies
 data/income-YYYYQn.csv      EPS and margins of the quarterly reports (cumulative), general industries
+data/quarter-YYYYQn.csv     EPS, revenue and gross profit of the quarterly reports (cumulative), all industries
 data/index.json             names of the files above
 
 The files otc, margin, vix, insti and per are stored exactly as published; the
@@ -15,6 +16,7 @@ others are extracts of the exchanges' public tables. A day without data
 (holiday, not yet published) is skipped and tried again on the next run.
 """
 import datetime as dt
+import functools
 import json
 import pathlib
 import re
@@ -94,6 +96,7 @@ def number(text):
         return None
 
 
+@functools.cache
 def company_rows(number_of_table):
     """Rows of both markets from the open data, or an error: half a table would mislead."""
     out = []
@@ -136,12 +139,30 @@ def income():
     write_groups("income", "代號,每股盈餘,營業利益率,稅後純益率,毛利率", groups)
 
 
+def quarter():
+    """The amounts themselves: a single quarter is the difference of two reports."""
+    rows = list(company_rows("06_{}_ci"))
+    for kind in ("basi", "bd", "fh", "ins", "mim"):  # banks, brokers, holdings, insurers, others: no gross profit
+        for market, suffix in (("TWSE", "L"), ("TPEX", "O")):
+            rows += json.loads(download(OPEN[market].format(f"06_{suffix}_{kind}")))
+            time.sleep(2)
+    groups = {}
+    for r in rows:
+        first = lambda *names: next((r[k] for n in names for k in r if k.startswith(n)), None)
+        code, year, season = first("公司代號", "SecuritiesCompanyCode"), first("年度", "Year"), first("季別", "Season")
+        if code and year and season:  # an empty table holds one row of blanks
+            values = [number(first("基本每股盈餘")), number(first("營業收入")), number(first("營業毛利（毛損）淨額"))]
+            groups.setdefault(f"{int(year) + 1911}Q{season}", {})[code] = values
+    write_groups("quarter", "代號,每股盈餘,營業收入,營業毛利", groups)
+
+
 def expected(today):
     """Files every company must have reported for by now."""
     months = today.year * 12 + today.month - 1 - (1 if today.day > 11 else 2)
     due = [(f"{today.year}-11-16", f"{today.year}Q3"), (f"{today.year}-08-16", f"{today.year}Q2"), (f"{today.year}-05-17", f"{today.year}Q1"),
            (f"{today.year}-04-02", f"{today.year - 1}Q4"), ("", f"{today.year - 1}Q3")]
-    return {"revenue": f"revenue-{months // 12}-{months % 12 + 1:02d}.csv", "income": f"income-{next(q for d, q in due if d <= str(today))}.csv"}
+    latest = next(q for d, q in due if d <= str(today))
+    return {"revenue": f"revenue-{months // 12}-{months % 12 + 1:02d}.csv", "income": f"income-{latest}.csv", "quarter": f"quarter-{latest}.csv"}
 
 
 def main():
@@ -177,7 +198,7 @@ def main():
             failed += 1
             print(name, "FAILED", error)
         time.sleep(2)
-    for kind, work in (("revenue", revenue), ("income", income)):
+    for kind, work in (("revenue", revenue), ("income", income), ("quarter", quarter)):
         needed = DATA / expected(today)[kind]
         if needed.exists() and now.hour < 21:
             continue
