@@ -10,9 +10,11 @@ data/revenue-YYYY-MM.csv    monthly revenue growth of all listed and OTC compani
 data/income-YYYYQn.csv      EPS and margins of the quarterly reports (cumulative), general industries
 data/quarter-YYYYQn.csv     EPS, revenue and gross profit of the quarterly reports (cumulative), all industries
 data/index.json             names of the files above
+data/news.json              headlines of the last days: title, Taipei time, medium, link; no article text
 
 The files otc, margin, vix, insti and per are stored exactly as published; the
-others are extracts of the exchanges' public tables. A day without data
+others are extracts of the exchanges' public tables. "fetch.py news" renews the
+headlines only. A day without data
 (holiday, not yet published) is skipped and tried again on the next run.
 """
 import datetime as dt
@@ -24,11 +26,17 @@ import sys
 import time
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ElementTree
+from email.utils import parsedate_to_datetime
 
+TAIPEI = dt.timezone(dt.timedelta(hours=8))
 DATA = pathlib.Path(__file__).resolve().parent / "data"
 TPEX = "https://www.tpex.org.tw/www/zh-tw/"
 OPEN = {"TWSE": "https://openapi.twse.com.tw/v1/opendata/t187ap{}", "TPEX": "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap{}"}
 VIX = "https://www.taifex.com.tw/file/taifex/Dailydownload/vix/log2data/{}new.txt"
+NEWS = "https://tw.stock.yahoo.com/rss?category={}"
+FEEDS = {"tw": "tw-market", "world": "intl-markets"}
+NEWS_DAYS = 5  # calendar days a headline is kept, so that a long weekend is covered
 LOOK_BACK = 14  # calendar days in which a missing file is still fetched
 KEEP = 70  # calendar days a file is kept
 BUDGET = 600  # seconds; what is still missing then waits for the next run
@@ -156,6 +164,44 @@ def quarter():
     write_groups("quarter", "代號,每股盈餘,營業收入,營業毛利", groups)
 
 
+def headlines(area, feed):
+    """The feed names no medium of its own except for the news agency, which opens its reports with its name."""
+    found = []
+    for item in ElementTree.fromstring(download(NEWS.format(feed))).iter("item"):
+        title, link = " ".join((item.findtext("title") or "").split()), (item.findtext("link") or "").strip()
+        if not title or not link.startswith("https://") or "美股特報》" in title:  # automatic lists of moving US stocks
+            continue
+        at = parsedate_to_datetime(item.findtext("pubDate")).astimezone(TAIPEI)
+        source = "中央社" if re.match(r"\s*[（(]中央社", item.findtext("description") or "") else "Yahoo 股市"
+        found.append({"area": area, "at": f"{at:%Y-%m-%d %H:%M}", "title": title, "source": source, "url": link})
+    if not found:
+        raise ValueError(f"{feed}: no headlines")
+    return found
+
+
+def news(now):
+    """A feed that fails keeps its older headlines; "read" tells when each feed was last read."""
+    path = DATA / "news.json"
+    old = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"read": {}, "items": []}
+    items, read, failed = [], dict(old["read"]), 0
+    for area, feed in FEEDS.items():
+        try:
+            items += headlines(area, feed)
+            read[area] = f"{now:%Y-%m-%d %H:%M}"
+            print("news", area, "saved")
+        except (OSError, ValueError, TypeError, ElementTree.ParseError) as error:
+            failed += 1
+            print("news", area, "FAILED", error)
+    first, once = str(now.date() - dt.timedelta(days=NEWS_DAYS)), {}
+    for item in items + old["items"]:
+        if item["at"] >= first:
+            once.setdefault((item["area"], item["url"]), item)
+    kept = sorted(once.values(), key=lambda x: (x["at"], x["url"]), reverse=True)
+    lines = ",\n".join(json.dumps(x, ensure_ascii=False) for x in kept)
+    path.write_text(f'{{"read": {json.dumps(read)}, "items": [\n{lines}\n]}}\n', encoding="utf-8")
+    return failed
+
+
 def expected(today):
     """Files every company must have reported for by now."""
     months = today.year * 12 + today.month - 1 - (1 if today.day > 11 else 2)
@@ -166,10 +212,12 @@ def expected(today):
 
 
 def main():
-    now = dt.datetime.now(dt.timezone(dt.timedelta(hours=8)))
+    now = dt.datetime.now(TAIPEI)
     today = now.date()
     DATA.mkdir(exist_ok=True)
-    failed = 0
+    failed = news(now)
+    if sys.argv[1:] == ["news"]:
+        return 1 if failed else 0
     jobs = []
     for back in range(LOOK_BACK + 1):  # newest first
         day = today - dt.timedelta(days=back)

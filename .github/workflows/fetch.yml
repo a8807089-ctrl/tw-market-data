@@ -6,6 +6,10 @@ on:
     - cron: "17 10 * * 1-6"
     - cron: "37 13 * * 1-6"
     - cron: "7 15 * * 1-6"
+    # Headlines only, every day: Taiwan time 06:17, 08:07 and 12:17.
+    - cron: "17 22 * * *"
+    - cron: "7 0 * * *"
+    - cron: "17 4 * * *"
   workflow_dispatch:
   push:
     branches: [main]
@@ -20,7 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: get
-        run: python3 fetch.py
+        run: python3 fetch.py ${{ contains(fromJSON('["17 22 * * *", "7 0 * * *", "17 4 * * *"]'), github.event.schedule) && 'news' || '' }}
         continue-on-error: true
       - name: Save new files
         run: |
